@@ -6,3 +6,8 @@
  (alias runtest)
  (deps integration.py fake_hc.py fake_app.py)
  (action (run python3 %{dep:integration.py} %{exe:../bin/main.exe})))
+
+(rule
+ (alias runtest)
+ (deps ask.py)
+ (action (run python3 %{dep:ask.py} %{exe:../bin/main.exe})))

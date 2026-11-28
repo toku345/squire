@@ -73,6 +73,7 @@ let help () =
   print_endline "add タイトル / list / show ID / update ID / done ID / reopen ID";
   print_endline
     "link ID 端末アドレス / unlink ID 関連番号 / sessions / status / help / quit";
+  print_endline "ask — 進行中の仕事を自然言語で照会";
   print_endline "登録・進捗・完了はユーザー操作だけで更新します。エージェント報告とは別です。"
 
 let prompt text =
@@ -89,7 +90,38 @@ let parse_id s =
 
 let words s = String.split_on_char ' ' s |> List.filter (fun s -> s <> "")
 
+let ask app = function
+  | None -> Util.fail "照会には有効な TYPESAFE_API_KEY が必要です。キーを設定して Squire を起動してください"
+  | Some client -> (
+      print_endline "次の入力を TypeSafe に送信します。";
+      let question = String.trim (prompt "質問> ") in
+      if question <> "" then
+        match Jev.classify client question with
+        | Ok Jev.Active_work -> (
+            match Application.active_work app with
+            | [] -> print_endline "進行中の仕事はありません。"
+            | items ->
+                List.iter
+                  (fun (w : work_item) ->
+                    out "#%d %s" w.id w.title;
+                    let next =
+                      if String.trim w.next_action = "" then "未記録"
+                      else w.next_action
+                    in
+                    out "  次のアクション: %s" next)
+                  items)
+        | Ok Jev.Unsupported ->
+            print_endline "「進行中の仕事と次のアクションを教えて」のように質問してください。"
+        | Error Jev.Invalid_question -> Util.fail "質問は UTF-8 で 4 KiB 以下にしてください"
+        | Error Jev.Timeout -> Util.fail "照会がタイムアウトしました"
+        | Error Jev.Connection ->
+            Util.fail "TypeSafe に接続できませんでした。curl と通信環境を確認してください"
+        | Error (Jev.Http code) ->
+            Util.fail "TypeSafe への照会に失敗しました (HTTP %d)" code
+        | Error Jev.Invalid_response -> Util.fail "TypeSafe の照会応答を読み取れませんでした")
+
 let repl app =
+  let jev = Jev.from_environment () in
   print_endline "Squire — 個人用の仕事メモと Herdr 状態照会";
   help ();
   List.iter item (Store.list_items app.Application.store);
@@ -109,6 +141,13 @@ let repl app =
                match words line with
                | [] -> ()
                | [ "help" ] -> help ()
+               | [ "ask" ] ->
+                   Fun.protect
+                     ~finally:(fun () ->
+                       (* Discard unread terminal input before resuming command dispatch. *)
+                       if Unix.isatty Unix.stdin then
+                         Unix.tcflush Unix.stdin Unix.TCIFLUSH)
+                     (fun () -> ask app jev)
                | [ "add" ] -> item (Store.add app.store (prompt "タイトル: "))
                | [ "list" ] -> List.iter item (Store.list_items app.store)
                | [ "show"; id ] ->
