@@ -2,9 +2,12 @@
 
 import json
 import os
+import pty
+import select
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -91,6 +94,50 @@ with tempfile.TemporaryDirectory(prefix="squire-ask-") as directory:
         answer = output.split(HEADER, 1)[1].split("squire> ", 1)[0]
         return answer
 
+    def ask_on_terminal(mode, expected, *, multiline):
+        master, slave = pty.openpty()
+        try:
+            child = subprocess.Popen(
+                [BINARY, "repl", "--data-dir", str(data), "--hc", str(hc)],
+                stdin=slave, stdout=slave, stderr=slave,
+                env=dict(env, SQUIRE_TEST_CURL=mode, TYPESAFE_API_KEY=KEY,
+                         SQUIRE_TEST_CALLS=str(root / "pty-calls")),
+            )
+        finally:
+            os.close(slave)
+
+        def until(prompt):
+            output = b""
+            deadline = time.monotonic() + 5
+            while prompt.encode() not in output:
+                remaining = deadline - time.monotonic()
+                assert remaining > 0 and select.select([master], [], [], remaining)[0], output
+                chunk = os.read(master, 8192)
+                assert chunk, output
+                output += chunk
+            return output.decode()
+
+        try:
+            until("squire> ")
+            os.write(master, b"ask\n")
+            until("質問> ")
+            question = QUESTION + "\n"
+            if multiline:
+                question += "done 1\n"
+            os.write(master, question.encode())
+            answer = until("squire> ")
+            assert expected in answer, answer
+            os.write(master, b"show 1\n")
+            status = until("関連の表示は前回の観測です。")
+            assert "#1 [doing] 手続き中" in status, status
+            os.write(master, b"quit\n")
+            assert child.wait(timeout=5) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            os.close(master)
+
     run("add", "手続き中")
     run("update", "1", "--status", "doing", "--next", "書類を提出")
     run("add", "確認中")
@@ -102,6 +149,11 @@ with tempfile.TemporaryDirectory(prefix="squire-ask-") as directory:
     run("done", "5")
     db = data / "squire.sqlite"
     before = db.read_bytes()
+
+    ask_on_terminal("boundary", "次のアクション: 書類を提出", multiline=True)
+    ask_on_terminal("connection", "接続できませんでした", multiline=True)
+    ask_on_terminal("boundary", "次のアクション: 書類を提出", multiline=False)
+    assert db.read_bytes() == before
 
     answer = ask()
     assert answer == "#1 手続き中\n  次のアクション: 書類を提出\n#2 確認中\n  次のアクション: 未記録\n", answer

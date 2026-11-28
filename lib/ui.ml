@@ -141,7 +141,13 @@ let repl app =
                match words line with
                | [] -> ()
                | [ "help" ] -> help ()
-               | [ "ask" ] -> ask app jev
+               | [ "ask" ] ->
+                   Fun.protect
+                     ~finally:(fun () ->
+                       (* Discard unread terminal input before resuming command dispatch. *)
+                       if Unix.isatty Unix.stdin then
+                         Unix.tcflush Unix.stdin Unix.TCIFLUSH)
+                     (fun () -> ask app jev)
                | [ "add" ] -> item (Store.add app.store (prompt "タイトル: "))
                | [ "list" ] -> List.iter item (Store.list_items app.store)
                | [ "show"; id ] ->
