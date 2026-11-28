@@ -15,7 +15,7 @@ let read_bounded channel =
   in
   loop ()
 
-let with_process ?(timeout = 5.) ?env executable args f =
+let with_process_status ?(timeout = 5.) ?env executable args f =
   let argv = Array.of_list (executable :: args) in
   Lwt_main.run
     (let p = Lwt_process.open_process_full ?env (executable, argv) in
@@ -24,12 +24,31 @@ let with_process ?(timeout = 5.) ?env executable args f =
          Lwt_unix.with_timeout timeout (fun () ->
              let stderr = read_bounded p#stderr in
              Lwt.both (f p) stderr >>= fun (result, errors) ->
-             p#status >>= function
-             | Unix.WEXITED 0 -> Lwt.return result
-             | _ -> Lwt.fail (Util.Error ("外部プロセス失敗: " ^ Util.display errors))))
+             p#status >|= fun status -> (status, result, errors)))
        (fun () ->
          (match p#state with Lwt_process.Running -> p#terminate | _ -> ());
          p#close >|= fun _ -> ()))
+
+let with_process ?timeout ?env executable args f =
+  match with_process_status ?timeout ?env executable args f with
+  | Unix.WEXITED 0, result, _ -> result
+  | _, _, errors -> Util.fail "外部プロセス失敗: %s" (Util.display errors)
+
+let run_with_input ~timeout executable args input =
+  (* The child can exit before it reads the pipe. Let the write report EPIPE. *)
+  let previous = Sys.signal Sys.sigpipe Sys.Signal_ignore in
+  Fun.protect
+    ~finally:(fun () -> Sys.set_signal Sys.sigpipe previous)
+    (fun () ->
+      let status, output, _ =
+        with_process_status ~timeout executable args (fun p ->
+            let send =
+              Lwt_io.write p#stdin input >>= fun () ->
+              Lwt_io.flush p#stdin >>= fun () -> Lwt_io.close p#stdin
+            in
+            Lwt.both send (read_bounded p#stdout) >|= snd)
+      in
+      (status, output))
 
 let run ?timeout ?env executable args =
   try

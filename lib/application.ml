@@ -7,6 +7,11 @@ type t = { store : Store.t; observe : unit -> Domain.snapshot }
 
 let create store observe = { store; observe }
 
+let active_work app =
+  Store.list_items app.store
+  |> List.filter (fun (item : Domain.work_item) ->
+      match item.status with Doing -> true | Todo | Waiting | Done -> false)
+
 let refresh app =
   match
     try Ok (app.observe ()) with
